@@ -1,0 +1,13 @@
+# PIStudio project and backups (not stored in this repository)
+*.pi2
+*.pi2.bak
+*.bak
+*_backup.*
+
+# Exported data from the HMI
+*.csv
+
+# OS files
+Thumbs.db
+.DS_Store
+desktop.ini

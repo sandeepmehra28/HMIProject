@@ -1,6 +1,17 @@
 Script_Screen_limits = 11
 
 -- =====================================================
+-- DAILY MAIL TIME  (hhmm, without ':')
+--   900 = 09:00   1645 = 16:45   1705 = 17:05
+-- Change only this number, then Compile -> Download.
+-- The mail goes once a day at this time (NIGHT report 22:00 -> 08:00).
+-- If the HMI is off at that time, it goes when the HMI is on again
+-- (up to 3 hours later). If you change the time, it goes once more
+-- at the new time (useful for testing).
+-- =====================================================
+local MAIL_HM = 930
+
+-- =====================================================
 -- ENERGY - Screen 9 (table + consumption)
 --
 -- Small values (dates, flags) are written with 16-bit words (0 - 9999).
@@ -371,10 +382,365 @@ local function save_day(y, m, d, vals)
   pcall(file_add, y, m, d, c)
 end
 
+-- =====================================================
+-- SHIFT READINGS (08:00 and 22:00)  ->  Screen 10
+--   DAY   of date D = reading at 08:00 of D  ->  reading at 22:00 of D
+--   NIGHT of date D = reading at 22:00 of D  ->  reading at 08:00 of D+1
+-- A reading is saved at 08:00 (type 1) and at 22:00 (type 2).
+-- If the HMI was off at exactly that minute, the first reading in the
+-- next 60 minutes is saved, with its real time (shown on the screen).
+-- Stored in: file "user:energy_shifts.csv" (long history)
+--            HAW4000-HAW4999 (last 20 days, backup)
+-- HAW slot = 25 words: [0]=777 [1]=year-2000 [2]=month*100+day
+--   [3]=type (1 = 08:00, 2 = 22:00)  [4]=time hh*100+mm
+--   then 2 words per meter: x = reading*10 ; x % 10000 , x // 10000
+-- =====================================================
+-- ===== SHIFT TIMES (hhmm) - must be the same as in Script_BG.lua =====
+-- Normal: DAY_HM = 800 (08:00), NIGHT_HM = 2200 (22:00)
+local DAY_HM   = 800
+local NIGHT_HM = 2200
+local SHIFT_HM = { [1] = DAY_HM, [2] = NIGHT_HM }
+
+-- os.time of date t at the shift time hhmm
+local function at_hm(t, hm)
+  return os.time({ year = t.year, month = t.month, day = t.day,
+                   hour = hm // 100, min = hm % 100, sec = 0 })
+end
+
+-- every address written out in full (see note above)
+local HAWS = {
+  "@W_HAW4000", "@W_HAW4001", "@W_HAW4002", "@W_HAW4003", "@W_HAW4004", "@W_HAW4005", "@W_HAW4006", "@W_HAW4007",
+  "@W_HAW4008", "@W_HAW4009", "@W_HAW4010", "@W_HAW4011", "@W_HAW4012", "@W_HAW4013", "@W_HAW4014", "@W_HAW4015",
+  "@W_HAW4016", "@W_HAW4017", "@W_HAW4018", "@W_HAW4019", "@W_HAW4020", "@W_HAW4021", "@W_HAW4022", "@W_HAW4023",
+  "@W_HAW4024", "@W_HAW4025", "@W_HAW4026", "@W_HAW4027", "@W_HAW4028", "@W_HAW4029", "@W_HAW4030", "@W_HAW4031",
+  "@W_HAW4032", "@W_HAW4033", "@W_HAW4034", "@W_HAW4035", "@W_HAW4036", "@W_HAW4037", "@W_HAW4038", "@W_HAW4039",
+  "@W_HAW4040", "@W_HAW4041", "@W_HAW4042", "@W_HAW4043", "@W_HAW4044", "@W_HAW4045", "@W_HAW4046", "@W_HAW4047",
+  "@W_HAW4048", "@W_HAW4049", "@W_HAW4050", "@W_HAW4051", "@W_HAW4052", "@W_HAW4053", "@W_HAW4054", "@W_HAW4055",
+  "@W_HAW4056", "@W_HAW4057", "@W_HAW4058", "@W_HAW4059", "@W_HAW4060", "@W_HAW4061", "@W_HAW4062", "@W_HAW4063",
+  "@W_HAW4064", "@W_HAW4065", "@W_HAW4066", "@W_HAW4067", "@W_HAW4068", "@W_HAW4069", "@W_HAW4070", "@W_HAW4071",
+  "@W_HAW4072", "@W_HAW4073", "@W_HAW4074", "@W_HAW4075", "@W_HAW4076", "@W_HAW4077", "@W_HAW4078", "@W_HAW4079",
+  "@W_HAW4080", "@W_HAW4081", "@W_HAW4082", "@W_HAW4083", "@W_HAW4084", "@W_HAW4085", "@W_HAW4086", "@W_HAW4087",
+  "@W_HAW4088", "@W_HAW4089", "@W_HAW4090", "@W_HAW4091", "@W_HAW4092", "@W_HAW4093", "@W_HAW4094", "@W_HAW4095",
+  "@W_HAW4096", "@W_HAW4097", "@W_HAW4098", "@W_HAW4099", "@W_HAW4100", "@W_HAW4101", "@W_HAW4102", "@W_HAW4103",
+  "@W_HAW4104", "@W_HAW4105", "@W_HAW4106", "@W_HAW4107", "@W_HAW4108", "@W_HAW4109", "@W_HAW4110", "@W_HAW4111",
+  "@W_HAW4112", "@W_HAW4113", "@W_HAW4114", "@W_HAW4115", "@W_HAW4116", "@W_HAW4117", "@W_HAW4118", "@W_HAW4119",
+  "@W_HAW4120", "@W_HAW4121", "@W_HAW4122", "@W_HAW4123", "@W_HAW4124", "@W_HAW4125", "@W_HAW4126", "@W_HAW4127",
+  "@W_HAW4128", "@W_HAW4129", "@W_HAW4130", "@W_HAW4131", "@W_HAW4132", "@W_HAW4133", "@W_HAW4134", "@W_HAW4135",
+  "@W_HAW4136", "@W_HAW4137", "@W_HAW4138", "@W_HAW4139", "@W_HAW4140", "@W_HAW4141", "@W_HAW4142", "@W_HAW4143",
+  "@W_HAW4144", "@W_HAW4145", "@W_HAW4146", "@W_HAW4147", "@W_HAW4148", "@W_HAW4149", "@W_HAW4150", "@W_HAW4151",
+  "@W_HAW4152", "@W_HAW4153", "@W_HAW4154", "@W_HAW4155", "@W_HAW4156", "@W_HAW4157", "@W_HAW4158", "@W_HAW4159",
+  "@W_HAW4160", "@W_HAW4161", "@W_HAW4162", "@W_HAW4163", "@W_HAW4164", "@W_HAW4165", "@W_HAW4166", "@W_HAW4167",
+  "@W_HAW4168", "@W_HAW4169", "@W_HAW4170", "@W_HAW4171", "@W_HAW4172", "@W_HAW4173", "@W_HAW4174", "@W_HAW4175",
+  "@W_HAW4176", "@W_HAW4177", "@W_HAW4178", "@W_HAW4179", "@W_HAW4180", "@W_HAW4181", "@W_HAW4182", "@W_HAW4183",
+  "@W_HAW4184", "@W_HAW4185", "@W_HAW4186", "@W_HAW4187", "@W_HAW4188", "@W_HAW4189", "@W_HAW4190", "@W_HAW4191",
+  "@W_HAW4192", "@W_HAW4193", "@W_HAW4194", "@W_HAW4195", "@W_HAW4196", "@W_HAW4197", "@W_HAW4198", "@W_HAW4199",
+  "@W_HAW4200", "@W_HAW4201", "@W_HAW4202", "@W_HAW4203", "@W_HAW4204", "@W_HAW4205", "@W_HAW4206", "@W_HAW4207",
+  "@W_HAW4208", "@W_HAW4209", "@W_HAW4210", "@W_HAW4211", "@W_HAW4212", "@W_HAW4213", "@W_HAW4214", "@W_HAW4215",
+  "@W_HAW4216", "@W_HAW4217", "@W_HAW4218", "@W_HAW4219", "@W_HAW4220", "@W_HAW4221", "@W_HAW4222", "@W_HAW4223",
+  "@W_HAW4224", "@W_HAW4225", "@W_HAW4226", "@W_HAW4227", "@W_HAW4228", "@W_HAW4229", "@W_HAW4230", "@W_HAW4231",
+  "@W_HAW4232", "@W_HAW4233", "@W_HAW4234", "@W_HAW4235", "@W_HAW4236", "@W_HAW4237", "@W_HAW4238", "@W_HAW4239",
+  "@W_HAW4240", "@W_HAW4241", "@W_HAW4242", "@W_HAW4243", "@W_HAW4244", "@W_HAW4245", "@W_HAW4246", "@W_HAW4247",
+  "@W_HAW4248", "@W_HAW4249", "@W_HAW4250", "@W_HAW4251", "@W_HAW4252", "@W_HAW4253", "@W_HAW4254", "@W_HAW4255",
+  "@W_HAW4256", "@W_HAW4257", "@W_HAW4258", "@W_HAW4259", "@W_HAW4260", "@W_HAW4261", "@W_HAW4262", "@W_HAW4263",
+  "@W_HAW4264", "@W_HAW4265", "@W_HAW4266", "@W_HAW4267", "@W_HAW4268", "@W_HAW4269", "@W_HAW4270", "@W_HAW4271",
+  "@W_HAW4272", "@W_HAW4273", "@W_HAW4274", "@W_HAW4275", "@W_HAW4276", "@W_HAW4277", "@W_HAW4278", "@W_HAW4279",
+  "@W_HAW4280", "@W_HAW4281", "@W_HAW4282", "@W_HAW4283", "@W_HAW4284", "@W_HAW4285", "@W_HAW4286", "@W_HAW4287",
+  "@W_HAW4288", "@W_HAW4289", "@W_HAW4290", "@W_HAW4291", "@W_HAW4292", "@W_HAW4293", "@W_HAW4294", "@W_HAW4295",
+  "@W_HAW4296", "@W_HAW4297", "@W_HAW4298", "@W_HAW4299", "@W_HAW4300", "@W_HAW4301", "@W_HAW4302", "@W_HAW4303",
+  "@W_HAW4304", "@W_HAW4305", "@W_HAW4306", "@W_HAW4307", "@W_HAW4308", "@W_HAW4309", "@W_HAW4310", "@W_HAW4311",
+  "@W_HAW4312", "@W_HAW4313", "@W_HAW4314", "@W_HAW4315", "@W_HAW4316", "@W_HAW4317", "@W_HAW4318", "@W_HAW4319",
+  "@W_HAW4320", "@W_HAW4321", "@W_HAW4322", "@W_HAW4323", "@W_HAW4324", "@W_HAW4325", "@W_HAW4326", "@W_HAW4327",
+  "@W_HAW4328", "@W_HAW4329", "@W_HAW4330", "@W_HAW4331", "@W_HAW4332", "@W_HAW4333", "@W_HAW4334", "@W_HAW4335",
+  "@W_HAW4336", "@W_HAW4337", "@W_HAW4338", "@W_HAW4339", "@W_HAW4340", "@W_HAW4341", "@W_HAW4342", "@W_HAW4343",
+  "@W_HAW4344", "@W_HAW4345", "@W_HAW4346", "@W_HAW4347", "@W_HAW4348", "@W_HAW4349", "@W_HAW4350", "@W_HAW4351",
+  "@W_HAW4352", "@W_HAW4353", "@W_HAW4354", "@W_HAW4355", "@W_HAW4356", "@W_HAW4357", "@W_HAW4358", "@W_HAW4359",
+  "@W_HAW4360", "@W_HAW4361", "@W_HAW4362", "@W_HAW4363", "@W_HAW4364", "@W_HAW4365", "@W_HAW4366", "@W_HAW4367",
+  "@W_HAW4368", "@W_HAW4369", "@W_HAW4370", "@W_HAW4371", "@W_HAW4372", "@W_HAW4373", "@W_HAW4374", "@W_HAW4375",
+  "@W_HAW4376", "@W_HAW4377", "@W_HAW4378", "@W_HAW4379", "@W_HAW4380", "@W_HAW4381", "@W_HAW4382", "@W_HAW4383",
+  "@W_HAW4384", "@W_HAW4385", "@W_HAW4386", "@W_HAW4387", "@W_HAW4388", "@W_HAW4389", "@W_HAW4390", "@W_HAW4391",
+  "@W_HAW4392", "@W_HAW4393", "@W_HAW4394", "@W_HAW4395", "@W_HAW4396", "@W_HAW4397", "@W_HAW4398", "@W_HAW4399",
+  "@W_HAW4400", "@W_HAW4401", "@W_HAW4402", "@W_HAW4403", "@W_HAW4404", "@W_HAW4405", "@W_HAW4406", "@W_HAW4407",
+  "@W_HAW4408", "@W_HAW4409", "@W_HAW4410", "@W_HAW4411", "@W_HAW4412", "@W_HAW4413", "@W_HAW4414", "@W_HAW4415",
+  "@W_HAW4416", "@W_HAW4417", "@W_HAW4418", "@W_HAW4419", "@W_HAW4420", "@W_HAW4421", "@W_HAW4422", "@W_HAW4423",
+  "@W_HAW4424", "@W_HAW4425", "@W_HAW4426", "@W_HAW4427", "@W_HAW4428", "@W_HAW4429", "@W_HAW4430", "@W_HAW4431",
+  "@W_HAW4432", "@W_HAW4433", "@W_HAW4434", "@W_HAW4435", "@W_HAW4436", "@W_HAW4437", "@W_HAW4438", "@W_HAW4439",
+  "@W_HAW4440", "@W_HAW4441", "@W_HAW4442", "@W_HAW4443", "@W_HAW4444", "@W_HAW4445", "@W_HAW4446", "@W_HAW4447",
+  "@W_HAW4448", "@W_HAW4449", "@W_HAW4450", "@W_HAW4451", "@W_HAW4452", "@W_HAW4453", "@W_HAW4454", "@W_HAW4455",
+  "@W_HAW4456", "@W_HAW4457", "@W_HAW4458", "@W_HAW4459", "@W_HAW4460", "@W_HAW4461", "@W_HAW4462", "@W_HAW4463",
+  "@W_HAW4464", "@W_HAW4465", "@W_HAW4466", "@W_HAW4467", "@W_HAW4468", "@W_HAW4469", "@W_HAW4470", "@W_HAW4471",
+  "@W_HAW4472", "@W_HAW4473", "@W_HAW4474", "@W_HAW4475", "@W_HAW4476", "@W_HAW4477", "@W_HAW4478", "@W_HAW4479",
+  "@W_HAW4480", "@W_HAW4481", "@W_HAW4482", "@W_HAW4483", "@W_HAW4484", "@W_HAW4485", "@W_HAW4486", "@W_HAW4487",
+  "@W_HAW4488", "@W_HAW4489", "@W_HAW4490", "@W_HAW4491", "@W_HAW4492", "@W_HAW4493", "@W_HAW4494", "@W_HAW4495",
+  "@W_HAW4496", "@W_HAW4497", "@W_HAW4498", "@W_HAW4499", "@W_HAW4500", "@W_HAW4501", "@W_HAW4502", "@W_HAW4503",
+  "@W_HAW4504", "@W_HAW4505", "@W_HAW4506", "@W_HAW4507", "@W_HAW4508", "@W_HAW4509", "@W_HAW4510", "@W_HAW4511",
+  "@W_HAW4512", "@W_HAW4513", "@W_HAW4514", "@W_HAW4515", "@W_HAW4516", "@W_HAW4517", "@W_HAW4518", "@W_HAW4519",
+  "@W_HAW4520", "@W_HAW4521", "@W_HAW4522", "@W_HAW4523", "@W_HAW4524", "@W_HAW4525", "@W_HAW4526", "@W_HAW4527",
+  "@W_HAW4528", "@W_HAW4529", "@W_HAW4530", "@W_HAW4531", "@W_HAW4532", "@W_HAW4533", "@W_HAW4534", "@W_HAW4535",
+  "@W_HAW4536", "@W_HAW4537", "@W_HAW4538", "@W_HAW4539", "@W_HAW4540", "@W_HAW4541", "@W_HAW4542", "@W_HAW4543",
+  "@W_HAW4544", "@W_HAW4545", "@W_HAW4546", "@W_HAW4547", "@W_HAW4548", "@W_HAW4549", "@W_HAW4550", "@W_HAW4551",
+  "@W_HAW4552", "@W_HAW4553", "@W_HAW4554", "@W_HAW4555", "@W_HAW4556", "@W_HAW4557", "@W_HAW4558", "@W_HAW4559",
+  "@W_HAW4560", "@W_HAW4561", "@W_HAW4562", "@W_HAW4563", "@W_HAW4564", "@W_HAW4565", "@W_HAW4566", "@W_HAW4567",
+  "@W_HAW4568", "@W_HAW4569", "@W_HAW4570", "@W_HAW4571", "@W_HAW4572", "@W_HAW4573", "@W_HAW4574", "@W_HAW4575",
+  "@W_HAW4576", "@W_HAW4577", "@W_HAW4578", "@W_HAW4579", "@W_HAW4580", "@W_HAW4581", "@W_HAW4582", "@W_HAW4583",
+  "@W_HAW4584", "@W_HAW4585", "@W_HAW4586", "@W_HAW4587", "@W_HAW4588", "@W_HAW4589", "@W_HAW4590", "@W_HAW4591",
+  "@W_HAW4592", "@W_HAW4593", "@W_HAW4594", "@W_HAW4595", "@W_HAW4596", "@W_HAW4597", "@W_HAW4598", "@W_HAW4599",
+  "@W_HAW4600", "@W_HAW4601", "@W_HAW4602", "@W_HAW4603", "@W_HAW4604", "@W_HAW4605", "@W_HAW4606", "@W_HAW4607",
+  "@W_HAW4608", "@W_HAW4609", "@W_HAW4610", "@W_HAW4611", "@W_HAW4612", "@W_HAW4613", "@W_HAW4614", "@W_HAW4615",
+  "@W_HAW4616", "@W_HAW4617", "@W_HAW4618", "@W_HAW4619", "@W_HAW4620", "@W_HAW4621", "@W_HAW4622", "@W_HAW4623",
+  "@W_HAW4624", "@W_HAW4625", "@W_HAW4626", "@W_HAW4627", "@W_HAW4628", "@W_HAW4629", "@W_HAW4630", "@W_HAW4631",
+  "@W_HAW4632", "@W_HAW4633", "@W_HAW4634", "@W_HAW4635", "@W_HAW4636", "@W_HAW4637", "@W_HAW4638", "@W_HAW4639",
+  "@W_HAW4640", "@W_HAW4641", "@W_HAW4642", "@W_HAW4643", "@W_HAW4644", "@W_HAW4645", "@W_HAW4646", "@W_HAW4647",
+  "@W_HAW4648", "@W_HAW4649", "@W_HAW4650", "@W_HAW4651", "@W_HAW4652", "@W_HAW4653", "@W_HAW4654", "@W_HAW4655",
+  "@W_HAW4656", "@W_HAW4657", "@W_HAW4658", "@W_HAW4659", "@W_HAW4660", "@W_HAW4661", "@W_HAW4662", "@W_HAW4663",
+  "@W_HAW4664", "@W_HAW4665", "@W_HAW4666", "@W_HAW4667", "@W_HAW4668", "@W_HAW4669", "@W_HAW4670", "@W_HAW4671",
+  "@W_HAW4672", "@W_HAW4673", "@W_HAW4674", "@W_HAW4675", "@W_HAW4676", "@W_HAW4677", "@W_HAW4678", "@W_HAW4679",
+  "@W_HAW4680", "@W_HAW4681", "@W_HAW4682", "@W_HAW4683", "@W_HAW4684", "@W_HAW4685", "@W_HAW4686", "@W_HAW4687",
+  "@W_HAW4688", "@W_HAW4689", "@W_HAW4690", "@W_HAW4691", "@W_HAW4692", "@W_HAW4693", "@W_HAW4694", "@W_HAW4695",
+  "@W_HAW4696", "@W_HAW4697", "@W_HAW4698", "@W_HAW4699", "@W_HAW4700", "@W_HAW4701", "@W_HAW4702", "@W_HAW4703",
+  "@W_HAW4704", "@W_HAW4705", "@W_HAW4706", "@W_HAW4707", "@W_HAW4708", "@W_HAW4709", "@W_HAW4710", "@W_HAW4711",
+  "@W_HAW4712", "@W_HAW4713", "@W_HAW4714", "@W_HAW4715", "@W_HAW4716", "@W_HAW4717", "@W_HAW4718", "@W_HAW4719",
+  "@W_HAW4720", "@W_HAW4721", "@W_HAW4722", "@W_HAW4723", "@W_HAW4724", "@W_HAW4725", "@W_HAW4726", "@W_HAW4727",
+  "@W_HAW4728", "@W_HAW4729", "@W_HAW4730", "@W_HAW4731", "@W_HAW4732", "@W_HAW4733", "@W_HAW4734", "@W_HAW4735",
+  "@W_HAW4736", "@W_HAW4737", "@W_HAW4738", "@W_HAW4739", "@W_HAW4740", "@W_HAW4741", "@W_HAW4742", "@W_HAW4743",
+  "@W_HAW4744", "@W_HAW4745", "@W_HAW4746", "@W_HAW4747", "@W_HAW4748", "@W_HAW4749", "@W_HAW4750", "@W_HAW4751",
+  "@W_HAW4752", "@W_HAW4753", "@W_HAW4754", "@W_HAW4755", "@W_HAW4756", "@W_HAW4757", "@W_HAW4758", "@W_HAW4759",
+  "@W_HAW4760", "@W_HAW4761", "@W_HAW4762", "@W_HAW4763", "@W_HAW4764", "@W_HAW4765", "@W_HAW4766", "@W_HAW4767",
+  "@W_HAW4768", "@W_HAW4769", "@W_HAW4770", "@W_HAW4771", "@W_HAW4772", "@W_HAW4773", "@W_HAW4774", "@W_HAW4775",
+  "@W_HAW4776", "@W_HAW4777", "@W_HAW4778", "@W_HAW4779", "@W_HAW4780", "@W_HAW4781", "@W_HAW4782", "@W_HAW4783",
+  "@W_HAW4784", "@W_HAW4785", "@W_HAW4786", "@W_HAW4787", "@W_HAW4788", "@W_HAW4789", "@W_HAW4790", "@W_HAW4791",
+  "@W_HAW4792", "@W_HAW4793", "@W_HAW4794", "@W_HAW4795", "@W_HAW4796", "@W_HAW4797", "@W_HAW4798", "@W_HAW4799",
+  "@W_HAW4800", "@W_HAW4801", "@W_HAW4802", "@W_HAW4803", "@W_HAW4804", "@W_HAW4805", "@W_HAW4806", "@W_HAW4807",
+  "@W_HAW4808", "@W_HAW4809", "@W_HAW4810", "@W_HAW4811", "@W_HAW4812", "@W_HAW4813", "@W_HAW4814", "@W_HAW4815",
+  "@W_HAW4816", "@W_HAW4817", "@W_HAW4818", "@W_HAW4819", "@W_HAW4820", "@W_HAW4821", "@W_HAW4822", "@W_HAW4823",
+  "@W_HAW4824", "@W_HAW4825", "@W_HAW4826", "@W_HAW4827", "@W_HAW4828", "@W_HAW4829", "@W_HAW4830", "@W_HAW4831",
+  "@W_HAW4832", "@W_HAW4833", "@W_HAW4834", "@W_HAW4835", "@W_HAW4836", "@W_HAW4837", "@W_HAW4838", "@W_HAW4839",
+  "@W_HAW4840", "@W_HAW4841", "@W_HAW4842", "@W_HAW4843", "@W_HAW4844", "@W_HAW4845", "@W_HAW4846", "@W_HAW4847",
+  "@W_HAW4848", "@W_HAW4849", "@W_HAW4850", "@W_HAW4851", "@W_HAW4852", "@W_HAW4853", "@W_HAW4854", "@W_HAW4855",
+  "@W_HAW4856", "@W_HAW4857", "@W_HAW4858", "@W_HAW4859", "@W_HAW4860", "@W_HAW4861", "@W_HAW4862", "@W_HAW4863",
+  "@W_HAW4864", "@W_HAW4865", "@W_HAW4866", "@W_HAW4867", "@W_HAW4868", "@W_HAW4869", "@W_HAW4870", "@W_HAW4871",
+  "@W_HAW4872", "@W_HAW4873", "@W_HAW4874", "@W_HAW4875", "@W_HAW4876", "@W_HAW4877", "@W_HAW4878", "@W_HAW4879",
+  "@W_HAW4880", "@W_HAW4881", "@W_HAW4882", "@W_HAW4883", "@W_HAW4884", "@W_HAW4885", "@W_HAW4886", "@W_HAW4887",
+  "@W_HAW4888", "@W_HAW4889", "@W_HAW4890", "@W_HAW4891", "@W_HAW4892", "@W_HAW4893", "@W_HAW4894", "@W_HAW4895",
+  "@W_HAW4896", "@W_HAW4897", "@W_HAW4898", "@W_HAW4899", "@W_HAW4900", "@W_HAW4901", "@W_HAW4902", "@W_HAW4903",
+  "@W_HAW4904", "@W_HAW4905", "@W_HAW4906", "@W_HAW4907", "@W_HAW4908", "@W_HAW4909", "@W_HAW4910", "@W_HAW4911",
+  "@W_HAW4912", "@W_HAW4913", "@W_HAW4914", "@W_HAW4915", "@W_HAW4916", "@W_HAW4917", "@W_HAW4918", "@W_HAW4919",
+  "@W_HAW4920", "@W_HAW4921", "@W_HAW4922", "@W_HAW4923", "@W_HAW4924", "@W_HAW4925", "@W_HAW4926", "@W_HAW4927",
+  "@W_HAW4928", "@W_HAW4929", "@W_HAW4930", "@W_HAW4931", "@W_HAW4932", "@W_HAW4933", "@W_HAW4934", "@W_HAW4935",
+  "@W_HAW4936", "@W_HAW4937", "@W_HAW4938", "@W_HAW4939", "@W_HAW4940", "@W_HAW4941", "@W_HAW4942", "@W_HAW4943",
+  "@W_HAW4944", "@W_HAW4945", "@W_HAW4946", "@W_HAW4947", "@W_HAW4948", "@W_HAW4949", "@W_HAW4950", "@W_HAW4951",
+  "@W_HAW4952", "@W_HAW4953", "@W_HAW4954", "@W_HAW4955", "@W_HAW4956", "@W_HAW4957", "@W_HAW4958", "@W_HAW4959",
+  "@W_HAW4960", "@W_HAW4961", "@W_HAW4962", "@W_HAW4963", "@W_HAW4964", "@W_HAW4965", "@W_HAW4966", "@W_HAW4967",
+  "@W_HAW4968", "@W_HAW4969", "@W_HAW4970", "@W_HAW4971", "@W_HAW4972", "@W_HAW4973", "@W_HAW4974", "@W_HAW4975",
+  "@W_HAW4976", "@W_HAW4977", "@W_HAW4978", "@W_HAW4979", "@W_HAW4980", "@W_HAW4981", "@W_HAW4982", "@W_HAW4983",
+  "@W_HAW4984", "@W_HAW4985", "@W_HAW4986", "@W_HAW4987", "@W_HAW4988", "@W_HAW4989", "@W_HAW4990", "@W_HAW4991",
+  "@W_HAW4992", "@W_HAW4993", "@W_HAW4994", "@W_HAW4995", "@W_HAW4996", "@W_HAW4997", "@W_HAW4998", "@W_HAW4999",
+}
+
+local SH, SHMISS = {}, {}
+local SH_FILE = "user:energy_shifts.csv"
+SH_FILE_STATE = 0                      -- 1 = file works, 2 = not available
+
+local function skey(y, m, d, ty) return key(y, m, d) * 10 + ty end
+
+local function sslot(y, m, d, ty)
+  return math.floor(((daynum(y, m, d) % 20) * 2 + (ty - 1)) * 25)
+end
+
+local function hs(n) return HAWS[math.floor(n) + 1] end
+
+local function sh_haw_read(y, m, d, ty)
+  local b = sslot(y, m, d, ty)
+  if rw(hs(b)) ~= 777 then return nil end
+  if rw(hs(b + 1)) ~= y - 2000 then return nil end
+  if rw(hs(b + 2)) ~= m * 100 + d then return nil end
+  if rw(hs(b + 3)) ~= ty then return nil end
+  local hm = rw(hs(b + 4)) or 0
+  local v = {}
+  for i = 1, 10 do
+    local p = b + 5 + (i - 1) * 2
+    local lo, hi = rw(hs(p)), rw(hs(p + 1))
+    if lo == nil or hi == nil then return nil end
+    local x = hi * 10000 + lo
+    if x > 0 then v[i] = x / 10 else v[i] = -1 end
+  end
+  return { v = v, hm = hm }
+end
+
+local function sh_haw_write(y, m, d, ty, hm, vals)
+  local b = sslot(y, m, d, ty)
+  w(hs(b), 0)                          -- first mark the slot as "empty"
+  for i = 1, 10 do
+    local p = b + 5 + (i - 1) * 2
+    local x = 0
+    if vals[i] and vals[i] > 0 then x = math.floor(vals[i] * 10 + 0.5) end
+    w(hs(p), x % 10000)
+    w(hs(p + 1), x // 10000)
+  end
+  w(hs(b + 1), y - 2000)
+  w(hs(b + 2), m * 100 + d)
+  w(hs(b + 3), ty)
+  w(hs(b + 4), hm)
+  w(hs(b), 777)                        -- finally mark the slot as "full"
+end
+
+-- file line: year,month,day,type,hhmm,v1..v10
+local function sh_file_add(y, m, d, ty, hm, vals)
+  local t = { tostring(math.floor(y)), tostring(math.floor(m)), tostring(math.floor(d)),
+              tostring(math.floor(ty)), tostring(math.floor(hm)) }
+  for i = 1, 10 do t[#t + 1] = string.format("%.1f", (vals[i] or -1) + 0.0) end
+  local line = table.concat(t, ",") .. "\n"
+  if type(flash) == "table" and flash.file_write then
+    local ok, r = pcall(flash.file_write, SH_FILE, "a", line)
+    if ok and r then SH_FILE_STATE = 1; return true end
+  end
+  local f = io.open(SH_FILE, "a")      -- second way
+  if f then f:write(line); f:close(); SH_FILE_STATE = 1; return true end
+  SH_FILE_STATE = 2
+  return false
+end
+
+local function sh_file_load()
+  local f = io.open(SH_FILE, "r")
+  if not f then return false end
+  local ok, txt = pcall(f.read, f, "a")
+  if not ok or txt == nil then ok, txt = pcall(f.read, f, "*a") end
+  f:close()
+  if not (ok and type(txt) == "string") then return false end
+  for line in string.gmatch(txt, "[^\r\n]+") do
+    local n = {}
+    for x in string.gmatch(line, "[^,]+") do n[#n + 1] = tonumber(x) end
+    if #n >= 15 and n[1] and n[2] and n[3] and (n[4] == 1 or n[4] == 2) then
+      local k = skey(n[1], n[2], n[3], n[4])
+      local v = {}                     -- a later line replaces an earlier one
+      for i = 1, 10 do v[i] = n[5 + i] or -1 end
+      SH[k] = { v = v, hm = n[5] or 0 }
+    end
+  end
+  return true
+end
+
+do
+  local ok, r = pcall(sh_file_load)
+  if ok and r then
+    SH_FILE_STATE = 1
+  else
+    SH_FILE_STATE = 2
+    if type(flash) == "table" and flash.file_write then
+      local ok2, r2 = pcall(flash.file_write, SH_FILE, "a", "#shifts\n")
+      if ok2 and r2 then SH_FILE_STATE = 1 end
+    end
+  end
+end
+
+local function sh_get(y, m, d, ty)
+  local k = skey(y, m, d, ty)
+  if SH[k] then return SH[k] end
+  if SHMISS[k] then return nil end
+  local ok, r = pcall(sh_haw_read, y, m, d, ty)
+  if ok and r then SH[k] = r; return r end
+  SHMISS[k] = true
+  return nil
+end
+
+local function sh_save(y, m, d, ty, hm, vals)
+  local k = skey(y, m, d, ty)
+  local c = {}
+  for i = 1, 10 do c[i] = vals[i] or -1 end
+  SH[k] = { v = c, hm = hm }
+  SHMISS[k] = nil
+  pcall(sh_haw_write, y, m, d, ty, hm, c)
+  pcall(sh_file_add, y, m, d, ty, hm, c)
+end
+
+-- =====================================================
+-- DAILY MAIL (PIStudio E-Mail, Bit trigger HDX249.0, rising edge)
+-- At MAIL_HM the script writes yesterday's report into HDW940..HDW966,
+-- then 5 s later sets HDX249.0 -> the HMI sends the mail.
+--   HDW940/941/942 = report date d/m/y (yesterday)
+--   HDW943..952 = DAY   kWh of meter 1..10 (08:00 -> 22:00 of that date)
+--   HDW953      = DAY   TOTAL (without SOLAR)
+--   HDW954..963 = NIGHT kWh of meter 1..10 (22:00 -> 08:00 next day)
+--   HDW964      = NIGHT TOTAL (without SOLAR)
+--   HDW965/966  = 1 if the DAY / NIGHT readings were found, else 0
+--   HDW967/968/969 = today d/m/y (the NIGHT shift ends at 08:00 today)
+--   HAW5000     = month*100+day of the last mail, HAW5001 = its MAIL_HM
+--                 (sent once a day; once more if MAIL_HM is changed)
+--   HDX250.0    = "Send mail" button: report made and sent at once
+-- =====================================================
+local MD = { "@W_HDW943", "@W_HDW944", "@W_HDW945", "@W_HDW946", "@W_HDW947",
+             "@W_HDW948", "@W_HDW949", "@W_HDW950", "@W_HDW951", "@W_HDW952" }
+local MN = { "@W_HDW954", "@W_HDW955", "@W_HDW956", "@W_HDW957", "@W_HDW958",
+             "@W_HDW959", "@W_HDW960", "@W_HDW961", "@W_HDW962", "@W_HDW963" }
+local mail_fire_t = 0
+local mail_done = 0         -- day+time of the last timed mail (also kept in HAW5000/5001)
+local mail_boot_t = 0       -- time the script started (wait for network after power-on/download)
+
+
+local function mail_cons(s, e, A, tot_addr, ok_addr)
+  local tot = 0
+  for i = 1, 10 do
+    local c = 0
+    if s and e and s.v[i] and e.v[i] and s.v[i] > 0 and e.v[i] > 0 then
+      c = math.floor(e.v[i] + 0.5) - math.floor(s.v[i] + 0.5)
+      if c < 0 then c = 0 end
+    end
+    w(A[i], c)
+    if not TOTAL_SKIP[i] then tot = tot + c end
+  end
+  w(tot_addr, tot)
+  w(ok_addr, (s and e) and 1 or 0)
+end
+
+local function mail_prepare(t)
+  local dn = daynum(t.year, t.month, t.day)
+  local y = os.date("*t", (dn - 1) * 86400 + 43200)        -- yesterday
+  local d_s = sh_get(y.year, y.month, y.day, 1)            -- yesterday 08:00
+  local d_e = sh_get(y.year, y.month, y.day, 2)            -- yesterday 22:00
+  local n_e = sh_get(t.year, t.month, t.day, 1)            -- today 08:00
+  w("@W_HDW940", y.day); w("@W_HDW941", y.month); w("@W_HDW942", y.year)
+  w("@W_HDW967", t.day); w("@W_HDW968", t.month); w("@W_HDW969", t.year)   -- today (night ends 08:00)
+  mail_cons(d_s, d_e, MD, "@W_HDW953", "@W_HDW965")
+  mail_cons(d_e, n_e, MN, "@W_HDW964", "@W_HDW966")
+end
+
+local function mail_check(t, now)
+  if mail_boot_t == 0 then mail_boot_t = now end
+  if now - mail_boot_t < 90 then return end     -- network/mail not ready yet after start
+  local md = t.month * 100 + t.day
+  local key = md * 10000 + MAIL_HM
+  local sent = (mail_done == key) or
+               (rw("@W_HAW5000") == md and rw("@W_HAW5001") == MAIL_HM)
+  -- send at MAIL_HM; if the HMI was off then, send when it is on again
+  -- (up to 3 hours later), but only once a day
+  local now_m  = t.hour * 60 + t.min
+  local mail_m = (MAIL_HM // 100) * 60 + (MAIL_HM % 100)
+  if now_m >= mail_m and now_m < mail_m + 180 and not sent and mail_fire_t == 0 then
+    mail_done = key
+    w("@W_HAW5000", md)
+    w("@W_HAW5001", MAIL_HM)
+    pcall(we_bas_setbit, "@B_HDX249.0", 0)
+    pcall(mail_prepare, t)
+    mail_fire_t = now
+  end
+  -- "Send mail" button on the screen (HDX250.0): make the report now and send it
+  local okb, bb = pcall(we_bas_getbit, "@B_HDX250.0")
+  if okb and bb == 1 and mail_fire_t == 0 then
+    pcall(we_bas_setbit, "@B_HDX250.0", 0)
+    pcall(we_bas_setbit, "@B_HDX249.0", 0)
+    pcall(mail_prepare, t)
+    mail_fire_t = now
+  end
+  if mail_fire_t > 0 and now - mail_fire_t >= 5 then
+    pcall(we_bas_setbit, "@B_HDX249.0", 1)                -- send the mail
+    mail_fire_t = 0
+  end
+end
+
 -- ---------- on every screen: read meters, save at 23:59 ----------
 local LIVE = {}
 local last_s, last_read = 0, 0
 local snap, snap_code, saved_code = nil, 0, 0
+local snap_t = 0                       -- time of the last snap
 
 local function last_known(i)
   if LIVE[i] then return LIVE[i] end
@@ -398,7 +764,13 @@ local function worker_body()
     snap, snap_code = nil, 0
   end
 
+  -- read every 5 s just before 23:59, 08:00 and 22:00
+  local hm = t.hour * 100 + t.min
   local late = (t.hour == 23 and t.min >= 55)
+  for ty = 1, 2 do                     -- also just before each shift time
+    local d = at_hm(t, SHIFT_HM[ty]) - now
+    if d >= -60 and d <= 300 then late = true end
+  end
   if late or snap == nil or now - last_read >= 60 then
     last_read = now
     local got = 0
@@ -409,7 +781,7 @@ local function worker_body()
     if got > 0 then
       local s = {}
       for i = 1, 10 do s[i] = LIVE[i] or -1 end
-      snap, snap_code = s, code
+      snap, snap_code, snap_t = s, code, now
     end
   end
 
@@ -417,9 +789,33 @@ local function worker_body()
     save_day(t.year, t.month, t.day, snap)
     saved_code = code
   end
+
+  -- shift readings: 08:00 (type 1) and 22:00 (type 2)
+  -- saved by the first fresh reading in the 60 minutes after that time
+  for ty = 1, 2 do
+    local target = at_hm(t, SHIFT_HM[ty])
+    local mins = (now - target) // 60
+    if mins >= 0 and mins < 60 and snap and snap_code == code then
+      local old = sh_get(t.year, t.month, t.day, ty)
+      local ok_old = false
+      if old and old.hm then             -- already saved for this shift time?
+        local th = SHIFT_HM[ty]
+        local dm = (old.hm // 100 * 60 + old.hm % 100) - (th // 100 * 60 + th % 100)
+        ok_old = (dm >= 0 and dm < 60)
+      end
+      if snap_t >= target and not ok_old then
+        local st = os.date("*t", snap_t)
+        sh_save(t.year, t.month, t.day, ty, st.hour * 100 + st.min, snap)
+      end
+    end
+  end
 end
 
-function es_worker() pcall(worker_body) end
+function es_worker()
+  pcall(worker_body)
+  local now = os.time()
+  pcall(mail_check, os.date("*t", now), now)
+end
 
 function we_scr_poll_0() es_worker() end
 function we_scr_poll_1() es_worker() end
@@ -430,7 +826,7 @@ function we_scr_poll_5() es_worker() end
 function we_scr_poll_6() es_worker() end
 function we_scr_poll_7() es_worker() end
 function we_scr_poll_8() es_worker() end
-function we_scr_poll_10() es_worker() end
+-- Screen 10 (Shift Report) has its own poll function at the end of this file
 function we_scr_poll_11() es_worker() end
 function we_scr_poll_12() es_worker() end
 function we_scr_poll_13() es_worker() end
@@ -609,4 +1005,218 @@ end
 
 function we_scr_close_9()
   pcall(we_bas_setbit, "@B_HDX509.0", 0)
+end
+
+-- =====================================================
+-- Screen 10 - Shift Energy Report (DAY / NIGHT)
+--
+-- HDW800 = dropdown: 0 = DAY (08:00 -> 22:00), 1 = NIGHT (22:00 -> 08:00 next day)
+-- HDW801/802/803 = date day/month/year (for NIGHT: the date the night starts)
+-- HDX804.0 = Show button (optional, the screen also updates every 2 s)
+-- HDW806 = status: 0 = wrong date, 1 = OK, 2 = OK (shift still running, END = live)
+--                  3 = START reading missing, 4 = END reading missing,
+--                  5 = both missing, 6 = this shift has not started yet
+-- HDW807 = show bits: bit0 = START column, bit1 = END column, bit2 = kWh used + TOTAL
+-- HDW808 = shift file status (1 = file works, 2 = only 20 days in HAW)
+-- HDW810-814 = START reading time  d, m, y, hh, mm
+-- HDW815-819 = END reading time    d, m, y, hh, mm
+-- 32-bit unsigned, value x10 (box with 1 decimal):
+--   HDW820,822..838 = START reading of meter 1..10
+--   HDW840,842..858 = END reading of meter 1..10
+-- 32-bit unsigned, whole kWh (box with 0 decimals, same as Screen 9 cards):
+--   HDW860,862..878 = kWh used of meter 1..10   (END - START)
+--   HDW880          = TOTAL kWh used (without SOLAR)
+--   Cards hide bit: HDX807.2 (OFF when a reading is missing)
+-- =====================================================
+local S_A = { "@W_HDW820", "@W_HDW822", "@W_HDW824", "@W_HDW826", "@W_HDW828", "@W_HDW830", "@W_HDW832", "@W_HDW834", "@W_HDW836", "@W_HDW838" }
+local E_A = { "@W_HDW840", "@W_HDW842", "@W_HDW844", "@W_HDW846", "@W_HDW848", "@W_HDW850", "@W_HDW852", "@W_HDW854", "@W_HDW856", "@W_HDW858" }
+local U_A = { "@W_HDW860", "@W_HDW862", "@W_HDW864", "@W_HDW866", "@W_HDW868", "@W_HDW870", "@W_HDW872", "@W_HDW874", "@W_HDW876", "@W_HDW878" }
+
+local function x10(v)
+  if v and v > 0 then return math.floor(v * 10 + 0.5) end
+  return 0
+end
+
+local function sh_time(t, hm, a1, a2, a3, a4, a5)
+  w(a1, t.day); w(a2, t.month); w(a3, t.year)
+  w(a4, hm // 100); w(a5, hm % 100)
+end
+
+local function shift_calc()
+  local mode = rw("@W_HDW800") or 0
+  local d, m, y = rw("@W_HDW801"), rw("@W_HDW802"), rw("@W_HDW803")
+  if not (d and m and y) or m < 1 or m > 12 or d < 1 or d > 31 or y < 2020 then
+    w("@W_HDW806", 0); w("@W_HDW807", 0); return
+  end
+  local dn = daynum(y, m, d)
+  local a = os.date("*t", dn * 86400 + 43200)          -- chosen date
+  local b = os.date("*t", (dn + 1) * 86400 + 43200)    -- next date
+  local sd, sty, ed, ety
+  if mode == 1 then sd, sty, ed, ety = a, 2, b, 1      -- NIGHT 22:00 -> 08:00
+  else              sd, sty, ed, ety = a, 1, a, 2 end  -- DAY   08:00 -> 22:00
+
+  local now = os.time()
+  local s_t = at_hm(sd, SHIFT_HM[sty])
+  local e_t = at_hm(ed, SHIFT_HM[ety])
+  if now < s_t then w("@W_HDW806", 6); w("@W_HDW807", 0); return end
+
+  local s = sh_get(sd.year, sd.month, sd.day, sty)
+  local e, live = nil, false
+  if now < e_t then
+    -- shift still running: END = latest live reading
+    if snap then
+      local st = os.date("*t", snap_t)
+      e = { v = snap, hm = st.hour * 100 + st.min, t = st }
+      live = true
+    end
+  else
+    e = sh_get(ed.year, ed.month, ed.day, ety)
+    if e then e = { v = e.v, hm = e.hm, t = ed } end
+  end
+
+  local show = 0
+  if s then
+    for i = 1, 10 do wd(S_A[i], x10(s.v[i])) end
+    sh_time(sd, s.hm, "@W_HDW810", "@W_HDW811", "@W_HDW812", "@W_HDW813", "@W_HDW814")
+    show = show | 1
+  end
+  if e then
+    for i = 1, 10 do wd(E_A[i], x10(e.v[i])) end
+    sh_time(e.t, e.hm, "@W_HDW815", "@W_HDW816", "@W_HDW817", "@W_HDW818", "@W_HDW819")
+    show = show | 2
+  end
+  if s and e then
+    local tot = 0
+    for i = 1, 10 do
+      local sv, ev = s.v[i], e.v[i]
+      local c = 0
+      if sv and ev and sv > 0 and ev > 0 and ev >= sv - 2 then
+        -- whole kWh, same as the table: END (rounded) - START (rounded)
+        c = math.floor(ev + 0.5) - math.floor(sv + 0.5)
+        if c < 0 then c = 0 end
+      end
+      wd(U_A[i], c)
+      if not TOTAL_SKIP[i] then tot = tot + c end
+    end
+    wd("@W_HDW880", tot)
+    show = show | 4
+  end
+
+  local status = 5
+  if s and e then status = live and 2 or 1
+  elseif e then status = 3
+  elseif s then status = 4 end
+  w("@W_HDW806", status)
+  w("@W_HDW807", show)
+end
+
+-- ---------- Screen 10 table (Data Record Display, group "Shift Data") ----------
+-- Function address = HDW900 (same layout as the Screen 9 table at HDW500):
+--   HDW900/901/902 = FROM year/month/day   HDW903/904/905 = FROM hh/mm/ss
+--   HDW914/915/916 = TO   year/month/day   HDW917/918/919 = TO   hh/mm/ss
+--   HDX909.0 = refresh   HDX913.0 = 1
+-- DAY   of D: FROM D DAY_HM - 5 min    TO D   NIGHT_HM + 5 min
+-- NIGHT of D: FROM D NIGHT_HM - 5 min  TO D+1 DAY_HM + 5 min
+-- (normal: DAY 07:55-22:05, NIGHT 21:55-08:05 next day)
+local SH_WANT = nil                    -- FROM/TO values the table must have
+
+local function sh_table_dates()
+  local mode = rw("@W_HDW800") or 0
+  local d, m, y = rw("@W_HDW801"), rw("@W_HDW802"), rw("@W_HDW803")
+  if not (d and m and y) or m < 1 or m > 12 or d < 1 or d > 31 or y < 2020 then return end
+  local dn = daynum(y, m, d)
+  local a = os.date("*t", dn * 86400 + 43200)
+  local b = os.date("*t", (dn + 1) * 86400 + 43200)
+  local ft, et = at_hm(a, DAY_HM), at_hm(a, NIGHT_HM)
+  if mode == 1 then ft, et = at_hm(a, NIGHT_HM), at_hm(b, DAY_HM) end
+  local f = os.date("*t", ft - 300)    -- 5 minutes before
+  local e = os.date("*t", et + 300)    -- 5 minutes after
+  w("@W_HDW900", f.year); w("@W_HDW901", f.month); w("@W_HDW902", f.day)
+  w("@W_HDW903", f.hour); w("@W_HDW904", f.min);   w("@W_HDW905", 0)
+  w("@W_HDW914", e.year); w("@W_HDW915", e.month); w("@W_HDW916", e.day)
+  w("@W_HDW917", e.hour); w("@W_HDW918", e.min);   w("@W_HDW919", 0)
+  pcall(we_bas_setbit, "@B_HDX913.0", 1)
+  SH_WANT = { f.year, f.month, f.day, f.hour, f.min, e.year, e.month, e.day, e.hour, e.min }
+end
+
+-- true if the table changed its own FROM/TO dates
+local SH_WA = { "@W_HDW900", "@W_HDW901", "@W_HDW902", "@W_HDW903", "@W_HDW904",
+                "@W_HDW914", "@W_HDW915", "@W_HDW916", "@W_HDW917", "@W_HDW918" }
+local function sh_dates_changed()
+  if not SH_WANT then return false end
+  for i = 1, 10 do
+    if rw(SH_WA[i]) ~= SH_WANT[i] then return true end
+  end
+  return false
+end
+
+-- same 3-step refresh as Screen 9
+local sh_phase, sh_phase_t, sh_last_sel = 0, 0, ""
+
+local function sh_sel()
+  return tostring(rw("@W_HDW800")) .. "-" .. tostring(rw("@W_HDW801")) .. "/" ..
+         tostring(rw("@W_HDW802")) .. "/" .. tostring(rw("@W_HDW803"))
+end
+
+local function sh_start_refresh()
+  pcall(we_bas_setbit, "@B_HDX909.0", 0)
+  sh_table_dates()
+  sh_phase, sh_phase_t = 1, os.time()
+  sh_last_sel = sh_sel()
+end
+
+local function sh_run_refresh()
+  local now = os.time()
+  if sh_phase == 1 and now - sh_phase_t >= 1 then
+    sh_table_dates()
+    pcall(we_bas_setbit, "@B_HDX909.0", 1)
+    sh_phase, sh_phase_t = 2, now
+  elseif sh_phase == 2 and now - sh_phase_t >= 2 then
+    pcall(we_bas_setbit, "@B_HDX909.0", 0)
+    sh_phase = 0
+  end
+end
+
+function we_scr_init_10()
+  -- open on the shift that is running now
+  local t = os.date("*t")
+  local hm = t.hour * 100 + t.min
+  local mode, dt = 0, t
+  if hm < DAY_HM then
+    mode = 1; dt = os.date("*t", os.time() - 86400)   -- night that started yesterday
+  elseif hm >= NIGHT_HM then
+    mode = 1
+  end
+  w("@W_HDW800", mode)
+  w("@W_HDW801", dt.day); w("@W_HDW802", dt.month); w("@W_HDW803", dt.year)
+  w("@W_HDW808", SH_FILE_STATE)
+  sh_start_refresh()
+  pcall(shift_calc)
+end
+
+local sh_last = 0
+function we_scr_poll_10()
+  es_worker()
+  pcall(sh_run_refresh)
+  local ok, bit = pcall(we_bas_getbit, "@B_HDX804.0")
+  if ok and bit == 1 then
+    pcall(we_bas_setbit, "@B_HDX804.0", 0)
+    sh_start_refresh()
+    pcall(shift_calc)
+    sh_last = os.time()
+  elseif os.time() - sh_last >= 2 then
+    sh_last = os.time()
+    w("@W_HDW808", SH_FILE_STATE)
+    -- shift or date changed -> refresh the table automatically
+    if sh_phase == 0 and sh_sel() ~= sh_last_sel then
+      sh_start_refresh()
+    elseif sh_phase == 0 and sh_dates_changed() then
+      sh_table_dates()                 -- table changed its dates: put ours back
+    end
+    pcall(shift_calc)
+  end
+end
+
+function we_scr_close_10()
+  pcall(we_bas_setbit, "@B_HDX909.0", 0)
 end
